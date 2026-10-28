@@ -1,0 +1,40 @@
+name: dalilah-sync
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch: {}
+concurrency:
+  group: dalilah-sync
+  cancel-in-progress: false
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm install --no-audit --no-fund
+      - name: write key
+        env:
+          SA: ${{ secrets.SERVICE_ACCOUNT_JSON }}
+        run: |
+          mkdir -p "$HOME/sales-etl"
+          printf '%s' "$SA" > "$HOME/sales-etl/service-account.json"
+          chmod 600 "$HOME/sales-etl/service-account.json"
+      - name: sales report -> subs_ledger
+        run: node sales/run-sales.js
+        env:
+          SERVICE_ACCOUNT_JSON: ${{ secrets.SERVICE_ACCOUNT_JSON }}
+      - name: notify new purchases
+        run: node scripts/notify.cjs
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+      - name: reviews
+        continue-on-error: true
+        run: node scripts/reviews-sync.cjs
+      - name: auto-lock expired trials
+        continue-on-error: true
+        run: node scripts/autolock.cjs
