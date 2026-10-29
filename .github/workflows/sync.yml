@@ -15,6 +15,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: npm
       - run: npm install --no-audit --no-fund
       - name: write key
         env:
@@ -37,3 +38,6 @@ jobs:
       - name: auto-lock expired trials
         continue-on-error: true
         run: node scripts/autolock.cjs
+      - name: earnings (Google earnings report)
+        continue-on-error: true
+        run: node scripts/earnings-sync.cjs
