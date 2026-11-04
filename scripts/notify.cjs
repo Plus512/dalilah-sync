@@ -5,7 +5,7 @@ const KEY = process.env.HOME + '/sales-etl/service-account.json';
 admin.initializeApp({ credential: admin.credential.cert(require(KEY)) });
 const db = admin.firestore();
 const TOPIC = process.env.NTFY_TOPIC;
-const APP = { desert: 'خرائط الصحراء الدليلة', dplus: 'الدليلة +' };
+const APP = { desert: 'خرائط الصحراء الدليلة', dplus: 'الدليلة +', ios: 'الدليلة + iOS' };
 
 (async () => {
   const led = (await db.collection('aggregates').doc('subs_ledger').get()).data();

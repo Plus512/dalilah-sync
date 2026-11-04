@@ -20,7 +20,7 @@ async function once() {
   const all = await db.collection('trials').get();
   const list = [];
   all.forEach(d => {
-    if (d.id.startsWith('dp_')) return;
+    if (d.id.startsWith('dp_') || d.id.startsWith('dpi_')) return;   // الدليلة + (أندرويد وiOS): نفس القاعدة، لا قفل تلقائي
     const x = d.data();
     if (x.vip_user === true || x.vip_request_status === 'approved') return;
     if (x.trial_locked_at) return;
