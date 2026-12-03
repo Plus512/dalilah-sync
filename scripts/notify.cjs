@@ -1,4 +1,4 @@
-// يرسل إشعار ntfy لكل عملية شراء جديدة ظهرت في aggregates/subs_ledger (اشتراك جديد أو تجديد).
+// يرسل إشعار ntfy لكل عملية شراء جديدة ظهرت في aggregates/subs_ledger أو aggregates/subs_ledger_ios (اشتراك جديد أو تجديد).
 // أول تشغيل: يحفظ ما هو موجود دون إشعار (حتى لا تصلك العمليات القديمة).
 const admin = require('firebase-admin');
 const KEY = process.env.HOME + '/sales-etl/service-account.json';
@@ -8,11 +8,17 @@ const TOPIC = process.env.NTFY_TOPIC;
 const APP = { desert: 'خرائط الصحراء الدليلة', dplus: 'الدليلة +', ios: 'الدليلة + iOS' };
 
 (async () => {
-  const led = (await db.collection('aggregates').doc('subs_ledger').get()).data();
-  if (!led || !Array.isArray(led.rows)) { console.log('لا يوجد subs_ledger'); process.exit(0); }
+  const [androidDoc, iosDoc] = await Promise.all([
+    db.collection('aggregates').doc('subs_ledger').get(),
+    db.collection('aggregates').doc('subs_ledger_ios').get()
+  ]);
+  const androidRows = (androidDoc.data() && Array.isArray(androidDoc.data().rows)) ? androidDoc.data().rows : [];
+  const iosRows = (iosDoc.data() && Array.isArray(iosDoc.data().rows)) ? iosDoc.data().rows : [];
+  const allRows = androidRows.concat(iosRows);
+  if (!allRows.length) { console.log('لا يوجد subs_ledger ولا subs_ledger_ios'); process.exit(0); }
   const stRef = db.collection('aggregates').doc('notify_state');
   const prev = (await stRef.get()).data();
-  const charged = led.rows.filter((r) => r.st === 'charged');
+  const charged = allRows.filter((r) => r.st === 'charged');
   const seen = new Set((prev && prev.seen) || []);
   const fresh = charged.filter((r) => !seen.has(r.order));
   if (!prev) {
