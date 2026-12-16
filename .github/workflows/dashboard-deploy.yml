@@ -1,0 +1,22 @@
+name: dashboard-deploy
+on:
+  workflow_dispatch: {}
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install -g firebase-tools
+      - name: write service account key
+        env:
+          SA: ${{ secrets.FIREBASE_SA_DEPLOY }}
+        run: echo "$SA" > /tmp/sa.json
+      - name: deploy hosting
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: /tmp/sa.json
+        run: |
+          cd dashboard
+          firebase deploy --only hosting --project aldalilah-900eb --non-interactive
