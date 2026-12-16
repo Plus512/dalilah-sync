@@ -8,14 +8,13 @@ const zlib = require('zlib');
 
 const BASE = process.env.ASC_BASE || 'https://api.appstoreconnect.apple.com';
 const DAY = 86400000;
-const FIRST_RUN_DAYS = 90;      // أول مرة: نسحب آخر 90 يوماً
-const REFETCH_DAYS = 3;         // دائماً نعيد سحب آخر 3 أيام (التقارير تتأخر)
+const FIRST_RUN_DAYS = 90;
+const REFETCH_DAYS = 3;
 const MAX_ROWS = 5000;
 const VERSIONS = ['1_3', '1_2', '1_1'];
 
 const b64u = (b) => Buffer.from(b).toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
 
-// JWT بخوارزمية ES256 كما تطلب أبل (توقيع IEEE-P1363)، صلاحية 15 دقيقة
 function makeJwt(issuer, keyId, p8, nowSec) {
   const header = { alg: 'ES256', kid: keyId, typ: 'JWT' };
   const payload = { iss: issuer, iat: nowSec, exp: nowSec + 15 * 60, aud: 'appstoreconnect-v1' };
@@ -26,7 +25,6 @@ function makeJwt(issuer, keyId, p8, nowSec) {
 
 const ymd = (ms) => new Date(ms).toISOString().slice(0, 10);
 
-// ── تحليل TSV ──
 function parseTsv(text) {
   const lines = text.split(/\r?\n/).filter((l) => l.trim());
   if (lines.length < 2) return { headers: [], rows: [] };
@@ -39,7 +37,12 @@ function parseTsv(text) {
   return { headers, rows };
 }
 
-// يحوّل صفوف تقرير يوم واحد إلى صفوف ledger (بدون n؛ يُحسب لاحقاً)
+const APP_APPLE_IDS = {
+  '1531574753': 'ios',
+  '6738363150': 'desert_ios',
+  '6742031755': 'saudi_ios'
+};
+
 function rowsFromReport(text, dayStr) {
   const { rows } = parseTsv(text);
   const out = [];
@@ -49,15 +52,17 @@ function rowsFromReport(text, dayStr) {
     if (!sid) continue;
     const price = Number(String(r['customer price'] || '0').replace(/[^0-9.\-]/g, '')) || 0;
     const refund = /^(yes|true|1)$/i.test(r['refund'] || '');
-    if (price <= 0 && !refund) continue;               // تجارب مجانية وعروض بدون دفع لا تُحسب اشتراكاً مدفوعاً
+    if (price <= 0 && !refund) continue;
     const pd = (r['purchase date'] || r['event date'] || dayStr).slice(0, 10);
-    const ms = Date.parse(pd + 'T12:00:00Z');          // الظهر UTC = «وقت غير معروف» في اللوحة
+    const ms = Date.parse(pd + 'T12:00:00Z');
     if (!isFinite(ms)) continue;
     const dur = r['standard subscription duration'] || '';
     const name = r['subscription name'] || '';
+    const appAppleId = (r['app apple id'] || '').trim();
+    const app = APP_APPLE_IDS[appAppleId] || 'ios';
     out.push({
       base: sid + '_' + subId, ms, pd, st: refund ? 'refund' : 'charged',
-      app: 'ios', sku: (name + ' ' + dur).trim(), bp: '', title: name,
+      app, sku: (name + ' ' + dur).trim(), bp: '', title: name,
       cur: r['customer currency'] || '', amt: Math.round(price * 100) / 100,
       cc: (r['country'] || '').toUpperCase(), day: dayStr
     });
@@ -65,7 +70,6 @@ function rowsFromReport(text, dayStr) {
   return out;
 }
 
-// دمج + إزالة التكرار + ترقيم n (0 = اشتراك جديد، ≥1 = تجديد)
 function finalizeRows(rows) {
   const seen = new Set(); const uniq = [];
   for (const r of rows) {
@@ -88,13 +92,13 @@ async function fetchDay(fetchFn, jwt, vendor, day) {
       'filter[vendorNumber]': vendor, 'filter[reportDate]': day, 'filter[version]': v
     });
     const res = await fetchFn(BASE + '/v1/salesReports?' + q.toString(), { headers: { Authorization: 'Bearer ' + jwt, Accept: 'application/a-gzip' } });
-    if (res.status === 404) return { none: true };       // لا تقرير لهذا اليوم (لا مبيعات أو لم يصدر بعد)
+    if (res.status === 404) return { none: true };
     if (res.status === 401 || res.status === 403) {
       const t = await res.text().catch(() => '');
       const e = new Error('رفضت أبل الدخول (' + res.status + '): تحقق من المفتاح/الصلاحية. ' + t.slice(0, 200)); e.fatal = true; throw e;
     }
     if (res.status === 429) { const e = new Error('تجاوز حد الطلبات (429) — سنكمل في التشغيل التالي'); e.rate = true; throw e; }
-    if (res.status === 400) { lastErr = await res.text().catch(() => ''); continue; }   // نجرّب إصداراً أقدم
+    if (res.status === 400) { lastErr = await res.text().catch(() => ''); continue; }
     if (!res.ok) throw new Error('خطأ من أبل ' + res.status);
     const buf = Buffer.from(await res.arrayBuffer());
     let text; try { text = zlib.gunzipSync(buf).toString('utf8'); } catch (_) { text = buf.toString('utf8'); }
@@ -117,7 +121,7 @@ async function run({ fetchFn, db, env, nowMs, log }) {
   let rows = Array.isArray(pd.rows) ? pd.rows : [];
   const upTo = pd.upTo || '';
   const today = ymd(nowMs);
-  const lastDay = ymd(nowMs - DAY);                       // أحدث تقرير ممكن = أمس
+  const lastDay = ymd(nowMs - DAY);
   let startMs = upTo ? Date.parse(upTo + 'T00:00:00Z') - (REFETCH_DAYS - 1) * DAY : nowMs - FIRST_RUN_DAYS * DAY;
   const days = [];
   for (let t = startMs; ymd(t) <= lastDay; t += DAY) days.push(ymd(t));
