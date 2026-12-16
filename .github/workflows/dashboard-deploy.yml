@@ -10,13 +10,12 @@ jobs:
         with:
           node-version: 20
       - run: npm install -g firebase-tools
-      - name: write service account key
-        env:
-          SA: ${{ secrets.FIREBASE_SA_DEPLOY }}
-        run: echo "$SA" > /tmp/sa.json
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SA_DEPLOY }}
+      - name: check key is valid json
+        run: node -e "const k=JSON.parse(require('fs').readFileSync(process.env.GOOGLE_APPLICATION_CREDENTIALS,'utf8')); console.log('ok, project_id=' + k.project_id + ' client_email=' + k.client_email)"
       - name: deploy hosting
-        env:
-          GOOGLE_APPLICATION_CREDENTIALS: /tmp/sa.json
         run: |
           cd dashboard
           firebase deploy --only hosting --project aldalilah-900eb --non-interactive
