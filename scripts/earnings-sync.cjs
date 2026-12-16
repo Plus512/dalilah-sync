@@ -54,7 +54,7 @@ async function main() {
   let files;
   try { [files] = await storage.bucket(BUCKET).getFiles({ prefix: 'earnings/' }); }
   catch (e) { throw new Error('تعذّرت قراءة earnings/: ' + e.message + ' — يلزم صلاحية «عرض البيانات المالية»'); }
-  console.log('[earnings] ملفات:', files.map((f) => f.name).join(', ') || 'لا توجد');
+  console.log('[earnings] ملفات:', files.length);
   const months = {};
   for (const f of files) {
     const m = f.name.match(/earnings_(\d{6})/i);
@@ -66,7 +66,7 @@ async function main() {
       for (const n of Object.keys(zip.files)) if (/\.csv$/i.test(n)) texts.push(decode(Buffer.from(await zip.files[n].async('uint8array'))));
     } else texts.push(decode(buf));
     for (const t of texts) {
-      const r = sumEarnings(t); if (!r) { console.warn('[earnings] أعمدة غير معروفة في', f.name); continue; }
+      const r = sumEarnings(t); if (!r) { console.warn('[earnings] أعمدة غير معروفة'); continue; }
       const cur = months[m[1]] || { net: 0, rows: 0, currency: r.currency, breakdown: {}, files: [] };
       cur.net += r.net; cur.rows += r.rows; cur.currency = r.currency || cur.currency;
       for (const k in r.breakdown) cur.breakdown[k] = Math.round(((cur.breakdown[k] || 0) + r.breakdown[k]) * 100) / 100;
@@ -78,6 +78,6 @@ async function main() {
   const last = keys[keys.length - 1];
   const doc = { months, latest: last ? { month: last, ...months[last] } : null, last_sync: new Date().toISOString() };
   await db.collection('aggregates').doc('earnings').set(doc);
-  console.log('[earnings] كُتب aggregates/earnings', last ? last + ' = ' + months[last].net + ' ' + months[last].currency : '(لا توجد تقارير أرباح بعد)');
+  console.log('[earnings] تم');
 }
 if (require.main === module) main().catch((e) => { console.error(e.message); process.exit(1); });
