@@ -131,6 +131,13 @@ async function run({ fetchFn, db, env, nowMs, log }) {
     try {
       const r = await fetchDay(fetchFn, jwt, vendor, d);
       fetched++;
+      if (!r.none) {
+        const { rows: rawRows } = parseTsv(r.text);
+        const seenIds = [...new Set(rawRows.map((x) => (x['app apple id'] || '').trim()).filter(Boolean))];
+        L('[ios-subs][debug] ' + d + ' app_ids=' + JSON.stringify(seenIds) + ' raw_rows=' + rawRows.length);
+      } else {
+        L('[ios-subs][debug] ' + d + ' no report (404)');
+      }
       fresh[d] = r.none ? [] : rowsFromReport(r.text, d);
       if (fresh[d].length) withRows++;
       if (!newUpTo || d > newUpTo) newUpTo = d;
