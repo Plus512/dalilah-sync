@@ -9,7 +9,7 @@ const zlib = require('zlib');
 const BASE = process.env.ASC_BASE || 'https://api.appstoreconnect.apple.com';
 const DAY = 86400000;
 const FIRST_RUN_DAYS = 90;
-const REFETCH_DAYS = 3;
+const REFETCH_DAYS = 7;
 const MAX_ROWS = 5000;
 const VERSIONS = ['1_3', '1_2', '1_1'];
 
