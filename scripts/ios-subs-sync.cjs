@@ -10,6 +10,9 @@ const BASE = process.env.ASC_BASE || 'https://api.appstoreconnect.apple.com';
 const DAY = 86400000;
 const FIRST_RUN_DAYS = 90;
 const REFETCH_DAYS = 7;
+const BACKFILL_DAYS = 364;      // أبل تحتفظ بالتقارير اليومية سنة واحدة
+const BACKFILL_MS = 200000;     // أقصى وقت للجلب القديم في كل تشغيل
+const LEDGER_V = 2;
 const MAX_ROWS = 5000;
 const VERSIONS = ['1_3', '1_2', '1_1'];
 
@@ -77,11 +80,26 @@ function finalizeRows(rows) {
     if (seen.has(k)) continue; seen.add(k); uniq.push(r);
   }
   const chains = {};
-  uniq.filter((r) => r.st === 'charged').forEach((r) => { (chains[r.base] = chains[r.base] || []).push(r); });
+  uniq.filter((r) => r.st === 'charged' && !r.live).forEach((r) => { (chains[r.base] = chains[r.base] || []).push(r); });
   Object.values(chains).forEach((arr) => { arr.sort((a, b) => a.ms - b.ms).forEach((r, i) => { r.n = i; }); });
-  uniq.forEach((r) => { if (r.st !== 'charged') r.n = 0; r.order = r.base + '#' + r.pd; });
+  uniq.forEach((r) => { if (r.live) return; if (r.st !== 'charged') r.n = 0; r.order = r.base + '#' + r.pd; });
   uniq.sort((a, b) => b.ms - a.ms);
   return uniq.slice(0, MAX_ROWS);
+}
+
+// العملية الفورية (من الوسيط) تُستبدل بصفها في التقرير اليومي عند وصوله، حتى لا تتكرر
+function settleLive(rows, done, nowMs) {
+  const used = new Set(), keep = [], settled = [];
+  const reports = rows.filter((r) => !r.live);
+  for (const l of rows.filter((r) => r.live)) {
+    const i = reports.findIndex((r, k) => !used.has(k) && r.app === l.app && r.st === l.st && r.cur === l.cur && Math.abs(r.amt - l.amt) < 0.02
+      && Math.abs(Date.parse(r.pd) - Date.parse(l.pd)) <= DAY
+      && !done.some((d) => d.rep === r.base + '#' + r.pd));
+    if (i >= 0) { used.add(i); settled.push({ order: l.order, nt: !!l.nt, rep: reports[i].base + '#' + reports[i].pd, ms: l.ms }); }
+    else if (nowMs - l.ms < 5 * DAY) keep.push(l);
+    else settled.push({ order: l.order, nt: !!l.nt, rep: '', ms: l.ms });
+  }
+  return { rows: reports.concat(keep), done: settled.concat(done).slice(0, 300) };
 }
 
 async function fetchDay(fetchFn, jwt, vendor, day) {
@@ -92,7 +110,7 @@ async function fetchDay(fetchFn, jwt, vendor, day) {
       'filter[vendorNumber]': vendor, 'filter[reportDate]': day, 'filter[version]': v
     });
     const res = await fetchFn(BASE + '/v1/salesReports?' + q.toString(), { headers: { Authorization: 'Bearer ' + jwt, Accept: 'application/a-gzip' } });
-    if (res.status === 404) return { none: true };
+    if (res.status === 404 || res.status === 410) return { none: true };
     if (res.status === 401 || res.status === 403) {
       const t = await res.text().catch(() => '');
       const e = new Error('رفضت أبل الدخول (' + res.status + '): تحقق من المفتاح/الصلاحية. ' + t.slice(0, 200)); e.fatal = true; throw e;
@@ -118,7 +136,7 @@ async function run({ fetchFn, db, env, nowMs, log }) {
   const jwt = makeJwt(issuer, keyId, key, Math.floor(nowMs / 1000));
   const prev = await col.doc('subs_ledger_ios').get();
   const pd = prev.exists ? prev.data() : {};
-  let rows = Array.isArray(pd.rows) ? pd.rows : [];
+  const rows = Array.isArray(pd.rows) ? pd.rows : [];
   const upTo = pd.upTo || '';
   const today = ymd(nowMs);
   const lastDay = ymd(nowMs - DAY);
@@ -140,13 +158,38 @@ async function run({ fetchFn, db, env, nowMs, log }) {
       }
       fresh[d] = r.none ? [] : rowsFromReport(r.text, d);
       if (fresh[d].length) withRows++;
-      if (!newUpTo || d > newUpTo) newUpTo = d;
+      if (!r.none && (!newUpTo || d > newUpTo)) newUpTo = d;
     } catch (e) { err = e; break; }
   }
+  // جلب التقارير الأقدم مرة واحدة (سنة كاملة) على دفعات، وتوزيعها على التطبيق الصحيح
+  let bf = pd.v === LEDGER_V ? null : (pd.bf || ymd(nowMs - DAY)), bfDone = pd.v === LEDGER_V;
+  if (!err && !bfDone) {
+    const t0 = Date.now(), oldest = ymd(nowMs - BACKFILL_DAYS * DAY);
+    try {
+      while (bf >= oldest && Date.now() - t0 < BACKFILL_MS) {
+        const batch = [];
+        for (let i = 0; i < 5; i++) { const d = ymd(Date.parse(bf) - i * DAY); if (d >= oldest) batch.push(d); }
+        const res = await Promise.all(batch.map((d) => fresh[d] ? null : fetchDay(fetchFn, jwt, vendor, d)));
+        batch.forEach((d, i) => { if (res[i]) { fresh[d] = res[i].none ? [] : rowsFromReport(res[i].text, d); fetched++; } });
+        bf = ymd(Date.parse(batch[batch.length - 1]) - DAY);
+      }
+      if (bf < oldest) bfDone = true;
+    } catch (e) { L('[ios-subs] الجلب القديم توقف وسيكمل لاحقًا: ' + e.message); }
+    L('[ios-subs] الجلب القديم: ' + (bfDone ? 'اكتمل' : 'وصل إلى ' + bf));
+  }
   const refetched = new Set(Object.keys(fresh));
-  rows = rows.filter((r) => !refetched.has(r.day)).concat(...Object.values(fresh));
-  const final = finalizeRows(rows);
-  if (fetched > 0) await col.doc('subs_ledger_ios').set({ rows: final, count: final.length, upTo: newUpTo, last_sync: new Date(nowMs).toISOString() });
+  let final = rows;
+  // معاملة ذرّية: لا تضيع عملية كتبها الوسيط أثناء الجلب
+  if (fetched > 0) await db.runTransaction(async (tx) => {
+    const ref = col.doc('subs_ledger_ios');
+    const cs = await tx.get(ref); const cur = cs.exists ? cs.data() : {};
+    const kept = (cur.rows || []).filter((r) => !refetched.has(r.day)).concat(...Object.values(fresh));
+    const s = settleLive(finalizeRows(kept), cur.liveDone || [], nowMs);
+    final = finalizeRows(s.rows);
+    const out = { rows: final, count: final.length, upTo: newUpTo, liveDone: s.done, last_sync: new Date(nowMs).toISOString() };
+    if (bfDone) out.v = LEDGER_V; else out.bf = bf;
+    tx.set(ref, out);
+  });
   if (err) {
     L('[ios-subs] توقّف: ' + err.message);
     await status({ ok: false, error: err.message, days_fetched: fetched });
@@ -157,7 +200,7 @@ async function run({ fetchFn, db, env, nowMs, log }) {
   return { fetched, rows: final.length, error: err ? err.message : null };
 }
 
-module.exports = { makeJwt, parseTsv, rowsFromReport, finalizeRows, run, fetchDay };
+module.exports = { makeJwt, parseTsv, rowsFromReport, finalizeRows, run, fetchDay, settleLive };
 
 if (require.main === module) {
   (async () => {

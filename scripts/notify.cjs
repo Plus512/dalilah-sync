@@ -20,7 +20,9 @@ const APP = { desert: 'خرائط الصحراء الدليلة', dplus: 'الد
   const prev = (await stRef.get()).data();
   const charged = allRows.filter((r) => r.st === 'charged');
   const seen = new Set((prev && prev.seen) || []);
-  const fresh = charged.filter((r) => !seen.has(r.order));
+  // ما أشعر به الوسيط فورًا لا نكرره، وما مضى عليه أكثر من 5 أيام (جلب قديم) لا نشعر به
+  const told = new Set(((iosDoc.data() && iosDoc.data().liveDone) || []).filter((d) => d.nt && d.rep).map((d) => d.rep));
+  const fresh = charged.filter((r) => !seen.has(r.order) && !r.nt && !told.has(r.order) && Date.now() - r.ms < 5 * 86400000);
   if (!prev) {
     console.log('أول تشغيل: حُفظت', charged.length, 'عملية دون إشعار');
   } else if (fresh.length && TOPIC) {
